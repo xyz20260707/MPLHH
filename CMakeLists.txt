@@ -1,0 +1,63 @@
+cmake_minimum_required(VERSION 3.22)
+project(MPLHH LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+set(GUROBI_HOME "$ENV{GUROBI_HOME}" CACHE PATH "Gurobi SDK directory")
+find_path(gurobi_include gurobi_c++.h HINTS "${GUROBI_HOME}/include" REQUIRED)
+file(READ "${gurobi_include}/gurobi_c.h" gurobi_header)
+foreach(component IN ITEMS MAJOR MINOR TECHNICAL)
+    string(REGEX MATCH "#define[ \t]+GRB_VERSION_${component}[ \t]+([0-9]+)" version_match "${gurobi_header}")
+    set(gurobi_${component} "${CMAKE_MATCH_1}")
+endforeach()
+set(gurobi_abi "${gurobi_MAJOR}${gurobi_MINOR}")
+message(STATUS "Gurobi SDK ${gurobi_MAJOR}.${gurobi_MINOR}.${gurobi_TECHNICAL}")
+find_library(gurobi_c NAMES "gurobi${gurobi_abi}" HINTS "${GUROBI_HOME}/lib" REQUIRED)
+find_library(gurobi_cpp NAMES gurobi_c++md2017 gurobi_c++ HINTS "${GUROBI_HOME}/lib" REQUIRED)
+if(WIN32)
+    find_file(gurobi_runtime "gurobi${gurobi_abi}.dll" HINTS "${GUROBI_HOME}/bin" REQUIRED)
+endif()
+
+function(configure_runtime target)
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:${target}>/config"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/config/mplhh.ini" "$<TARGET_FILE_DIR:${target}>/config/mplhh.ini")
+    if(WIN32)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${gurobi_runtime}" "$<TARGET_FILE_DIR:${target}>")
+    endif()
+endfunction()
+
+add_library(loading_bounds STATIC src/loading_bounds.cpp)
+target_include_directories(loading_bounds PUBLIC include)
+if(MSVC)
+    target_compile_options(loading_bounds PRIVATE /utf-8 /EHsc)
+endif()
+
+function(add_solver_target target source)
+    add_executable(${target} ${source})
+    target_include_directories(${target} PRIVATE "${gurobi_include}")
+    target_link_libraries(${target} PRIVATE loading_bounds "${gurobi_cpp}" "${gurobi_c}")
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /utf-8 /EHsc)
+    endif()
+    configure_runtime(${target})
+endfunction()
+
+add_solver_target(MPLHH-LNS src/main.cpp)
+target_compile_definitions(MPLHH-LNS PRIVATE MPLHH_LNS)
+add_solver_target(MPLHH-GDA src/main.cpp)
+target_compile_definitions(MPLHH-GDA PRIVATE MPLHH_GDA)
+add_solver_target(MPLHH-BRKGA src/main.cpp)
+target_compile_definitions(MPLHH-BRKGA PRIVATE MPLHH_BRKGA)
+
+add_executable(pallet_gurobi src/exact_gurobi.cpp)
+target_include_directories(pallet_gurobi PRIVATE "${gurobi_include}")
+target_link_libraries(pallet_gurobi PRIVATE "${gurobi_cpp}" "${gurobi_c}")
+if(MSVC)
+    target_compile_options(pallet_gurobi PRIVATE /utf-8 /EHsc)
+endif()
+
+configure_runtime(pallet_gurobi)
